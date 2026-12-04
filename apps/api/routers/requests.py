@@ -544,12 +544,20 @@ def _writable_request(db, token):
     return req
 
 
-def _as_agent(req: UploadRequest, agent: Optional[AgentContext], identity: 'GuestIdentity') -> Optional[AgentContext]:
-    """A paired agent's hand-in counts as that agent's, like a signed-in editor's; another project's agent gets 404.
+def _same_workspace(db: Session, agent: AgentContext, project_id: uuid.UUID) -> bool:
+    """The key's home project or any live project of the same owner: the workspace /agent/brands and create_request already span."""
+    if agent.key.project_id == project_id:
+        return True
+    home = db.query(Project.created_by).filter(Project.id == agent.key.project_id, Project.deleted_at.is_(None)).first()
+    return bool(home) and db.query(Project.id).filter(Project.id == project_id, Project.created_by == home[0], Project.deleted_at.is_(None)).first() is not None
+
+
+def _as_agent(db: Session, req: UploadRequest, agent: Optional[AgentContext], identity: 'GuestIdentity') -> Optional[AgentContext]:
+    """A paired agent's hand-in counts as that agent's, like a signed-in editor's; a project outside the key's workspace gets 404.
     Anything that is not a resolved AgentContext (no key, or a direct call without the dependency) is a plain guest."""
     if not isinstance(agent, AgentContext):
         return None
-    if agent.key.project_id != req.project_id:
+    if not _same_workspace(db, agent, req.project_id):
         raise HTTPException(404, "not_found")
     identity.name, identity.email = agent.user.name, agent.user.email
     return agent
@@ -595,7 +603,7 @@ class GuestInitiate(GuestIdentity):
 def guest_initiate(token: str, body: GuestInitiate, db: Session = Depends(get_db),
                    agent: Optional[AgentContext] = Depends(get_optional_agent)):
     req = _writable_request(db, token)
-    agent = _as_agent(req, agent, body)
+    agent = _as_agent(db, req, agent, body)
     if body.mime_type not in ALLOWED_MIME_TYPES:
         raise HTTPException(status_code=400, detail=f"Unsupported file type: {body.mime_type}")
     if not (body.mime_type.startswith('video/') or body.mime_type in STATIC_MIME_TYPES):
@@ -698,7 +706,7 @@ def _trigger_processing(asset_id: uuid.UUID, version_id: uuid.UUID):
 def guest_complete(token: str, body: GuestComplete, background_tasks: BackgroundTasks, db: Session = Depends(get_db),
                    agent: Optional[AgentContext] = Depends(get_optional_agent)):
     req = locked_request(db, _live_request(db, token, recovery=True).id)
-    _as_agent(req, agent, body)
+    _as_agent(db, req, agent, body)
     _, version = _owned_media(db, req, body.s3_key)
     version = db.query(AssetVersion).filter(AssetVersion.id == version.id).populate_existing().with_for_update().one()
     # Completing twice (a retried request) must not re-trigger processing on a finished version.
