@@ -129,9 +129,13 @@ def test_agent_upload_is_attributed_to_the_agent_user(env):
     with patch("apps.api.routers.requests.create_multipart_upload", return_value="uid"):
         r = env.client.post(f"/r/{req.token}/upload/initiate", json=body, headers=agent.headers)
         assert r.status_code == 200, r.text
-        # an agent of ANOTHER project is turned away
-        other = env.pair_agent(env.project_b, "Other")
+        # an agent of ANOTHER owner's workspace is turned away
+        foreign = env.project(env.user("Stranger"), "Foreign Brand")
+        other = env.pair_agent(foreign, "Other")
         assert env.client.post(f"/r/{req.token}/upload/initiate", json=body, headers=other.headers).status_code == 404
+        # an agent of a sibling brand of the same owner (its workspace) may hand in
+        sibling = env.pair_agent(env.project_b, "Sibling")
+        assert env.client.post(f"/r/{req.token}/upload/initiate", json=body, headers=sibling.headers).status_code == 200
         # a guest without a key still works as before (identity-less initiate)
         assert env.client.post(f"/r/{req.token}/upload/initiate", json=body).status_code == 200
     from apps.api.models.asset import AssetVersion
