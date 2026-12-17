@@ -35,6 +35,7 @@ from ..middleware.rate_limit import rate_limit
 from ..models.agent import AgentKey
 from ..models.asset import Asset, AssetType, AssetVersion, FileType, MediaFile, ProcessingStatus
 from ..models.comment import Comment
+from ..services.review_status_cache import list_review_answers
 from ..models.delivery import Delivery
 from ..models.folder import Folder
 from ..models.project import Project, ProjectMember, ProjectRole
@@ -358,9 +359,9 @@ def list_requests(project_id: Optional[uuid.UUID] = Query(None), db: Session = D
             continue
         projects[project.id] = project
     reqs = [r for r in reqs if r.project_id in projects]
-    statuses = review_bridge.request_status([r.review_share_token for r in reqs])
     assets = {r.id: _submitted_assets(db, r) for r in reqs}
-    stats = review_bridge.asset_stats([str(a.id) for items in assets.values() for a in items])
+    # A polled list: settled answers come from the cache, see services/review_status_cache.py.
+    statuses, stats = list_review_answers(db, reqs, assets)
     reviewer = db.query(GuestUser).filter(GuestUser.email == REVIEWER_EMAIL).first()
     bindings = {b.request_id: b for b in db.query(ChecklistBinding).filter(
         ChecklistBinding.request_id.in_([r.id for r in reqs]), ChecklistBinding.deleted_at.is_(None)).all()}

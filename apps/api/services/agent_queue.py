@@ -15,7 +15,8 @@ from ..models.project import Project
 from ..models.share import ShareLink, SharePermission, new_share_token
 from ..models.upload_request import UploadRequest
 from ..models.user import GuestUser
-from . import agent_notify, review_bridge
+from . import agent_notify
+from .review_status_cache import list_review_answers
 from .review_phase import phase_of_reviews
 
 STAGES = ("editor", "review", "corrections", "ready")
@@ -70,9 +71,9 @@ def queue(db: Session, project_ids, state: Optional[str] = None) -> list[dict]:
     ids = as_ids(project_ids)
     reqs = db.query(UploadRequest).filter(UploadRequest.project_id.in_(ids)).order_by(UploadRequest.created_at.desc()).limit(100).all()
     reqs = [q for q in reqs if r.request_state(q, datetime.now(timezone.utc)) == "live"]
-    statuses = review_bridge.request_status([q.review_share_token for q in reqs])
     assets = {q.id: r._submitted_assets(db, q) for q in reqs}
-    stats = review_bridge.asset_stats([str(a.id) for items in assets.values() for a in items])
+    # A polled list: settled answers come from the cache, see services/review_status_cache.py.
+    statuses, stats = list_review_answers(db, reqs, assets)
     reviewer = db.query(GuestUser).filter(GuestUser.email == r.REVIEWER_EMAIL).first()
     owner_id = db.get(Project, ids[0]).created_by if ids else None  # one workspace = one owner
     from . import board_lifecycle as board

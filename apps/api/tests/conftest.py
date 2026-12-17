@@ -203,3 +203,31 @@ def pytest_collection_modifyitems(items):
     for item in items:
         if os.path.basename(str(item.fspath)) in _REAL_DB_ONLY_FILES:
             item.add_marker(skip_no_db)
+
+
+class _FakeRedis:
+    """Dict-backed stand-in for the review status cache: each test starts empty, no live Redis needed."""
+    def __init__(self):
+        self.data: dict = {}
+
+    def mget(self, keys):
+        return [self.data.get(k) for k in keys]
+
+    def pipeline(self):
+        outer = self
+
+        class _Pipe:
+            def setex(self, key, _ttl, value):
+                outer.data[key] = value
+
+            def execute(self):
+                return []
+        return _Pipe()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_review_cache(monkeypatch):
+    from apps.api.services import review_status_cache
+    fake = _FakeRedis()
+    monkeypatch.setattr(review_status_cache, "get_redis", lambda: fake)
+    return fake
