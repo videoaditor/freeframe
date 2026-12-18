@@ -19,6 +19,7 @@ from ..models.asset import Asset, AssetVersion
 from ..models.project import Project, ProjectMember, ProjectRole
 from ..models.upload_request import UploadRequest
 from ..services import agent_queue, deliveries, feedback_rounds, review_bridge
+from ..services.brand_slug import brand_slug_from_name, free_brand_slug
 from ..services.agents import AgentContext
 
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -166,7 +167,7 @@ class NewBrand(BaseModel):
 
 @router.post("/brands")
 def create_brand(body: NewBrand, response: Response, agent: AgentContext = Depends(get_agent), db: Session = Depends(get_db)):
-    """Find the owner's brand by normalized name or create it, with the agent as editor."""
+    """Find the owner's brand by normalized name or create it, with the agent as editor and the AutoReview brand slug set."""
     key = normalize_brand(body.name)
     if not key:
         raise HTTPException(422, "invalid_name")
@@ -175,14 +176,27 @@ def create_brand(body: NewBrand, response: Response, agent: AgentContext = Depen
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"brand:{owner_id}:{key}"})
     for p in _owner_brands(db, agent):
         if normalize_brand(p.name) == key:
+            if not p.autoreview_brand_slug:  # a brand made before slugs: give it one, never change a set one
+                p.autoreview_brand_slug = _free_slug(db, p.name)
+                db.commit()
             return {"brand_id": str(p.id), "name": p.name, "created": False}
-    project = Project(name=body.name.strip(), description=(body.website or "").strip() or None, created_by=owner_id, is_workspace=True)
+    project = Project(name=body.name.strip(), description=(body.website or "").strip() or None, created_by=owner_id, is_workspace=True,
+                      autoreview_brand_slug=_free_slug(db, body.name))
     db.add(project)
     db.flush()
     _ensure_editor(db, project.id, agent, owner_id)
     db.commit()
     response.status_code = status.HTTP_201_CREATED
     return {"brand_id": str(project.id), "name": project.name, "created": True}
+
+
+def _free_slug(db: Session, name: str) -> str:
+    """The portal slug of `name`, suffixed -2, -3 ... past any project (live or deleted) that holds it."""
+    root = brand_slug_from_name(name) or "brand"
+    # Two different names with the same slug ("Acme GmbH", "Acme") take turns here.
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"brand-slug:{root}"})
+    taken = lambda slug: db.query(Project.id).filter(Project.autoreview_brand_slug == slug).first() is not None  # noqa: E731
+    return free_brand_slug(root, taken)
 
 
 class Directive(BaseModel):
