@@ -107,3 +107,53 @@ def test_new_review_link_uses_the_short_token(env):
     agent = env.pair_agent(env.project_a)
     r = env.client.post("/agent/requests", json={"title": "Hook 1", "external_ref": "card-short"}, headers=agent.headers)
     assert len(r.json()["review_url"].rsplit("/share/", 1)[1]) == 22
+
+
+def slug_of(env, brand_id):
+    from apps.api.models.project import Project
+    with env.Session() as db:
+        return db.get(Project, uuid.UUID(brand_id)).autoreview_brand_slug
+
+
+def test_create_brand_sets_the_portal_slug_and_list_brands_shows_it(env):
+    agent = env.pair_agent(env.project_a)
+    made = env.client.post("/agent/brands", json={"name": "Fabio Bär GmbH"}, headers=agent.headers).json()
+    assert slug_of(env, made["brand_id"]) == "fabio-baer"
+    brands = env.client.get("/agent/brands", headers=agent.headers).json()["brands"]
+    assert [b["aliases"] for b in brands if b["brand_id"] == made["brand_id"]] == [["fabio-baer"]]
+
+
+def test_same_name_twice_is_the_same_project_with_the_same_slug(env):
+    agent = env.pair_agent(env.project_a)
+    first = env.client.post("/agent/brands", json={"name": "Glow Wand"}, headers=agent.headers)
+    again = env.client.post("/agent/brands", json={"name": "glow wand"}, headers=agent.headers)
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert again.json()["brand_id"] == first.json()["brand_id"]
+    assert slug_of(env, first.json()["brand_id"]) == "glow-wand"
+
+
+def test_slug_taken_by_another_project_gets_a_suffix(env):
+    from apps.api.models.project import Project
+    other = env.user("Other")
+    foreign = env.project(other, "Glow Wand")
+    with env.Session() as db:
+        db.get(Project, foreign.id).autoreview_brand_slug = "glow-wand"
+        db.commit()
+    agent = env.pair_agent(env.project_a)
+    a = env.client.post("/agent/brands", json={"name": "Glow Wand"}, headers=agent.headers).json()
+    b = env.client.post("/agent/brands", json={"name": "Glow Wand GmbH"}, headers=agent.headers).json()
+    assert (slug_of(env, a["brand_id"]), slug_of(env, b["brand_id"])) == ("glow-wand-2", "glow-wand-3")
+    assert slug_of(env, str(foreign.id)) == "glow-wand"
+
+
+def test_existing_brand_without_slug_gets_one_and_a_set_slug_never_changes(env):
+    from apps.api.models.project import Project
+    with env.Session() as db:
+        db.get(Project, env.project_a.id).autoreview_brand_slug = "custom-a"
+        db.commit()
+    agent = env.pair_agent(env.project_a)
+    b = env.client.post("/agent/brands", json={"name": "brand b"}, headers=agent.headers)
+    assert (b.status_code, b.json()["brand_id"]) == (200, str(env.project_b.id))
+    assert slug_of(env, str(env.project_b.id)) == "brand-b"
+    env.client.post("/agent/brands", json={"name": "Brand A"}, headers=agent.headers)
+    assert slug_of(env, str(env.project_a.id)) == "custom-a"
