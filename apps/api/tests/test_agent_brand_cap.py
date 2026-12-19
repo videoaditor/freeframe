@@ -60,6 +60,7 @@ def create(env, agent, name):
 def test_plan_with_limit_1_second_brand_is_409_with_upgrade_link(env, suite):
     fake = suite(FakeSuite({"tier": "agentic", "brandLimit": 1, "internal": False}))
     drop_brand_b(env)
+    env.request(env.project_a, env.owner)  # a used workspace: nothing to claim
     agent = env.pair_agent(env.project_a)
     customer(env)
     r = create(env, agent, "Second Brand")
@@ -71,6 +72,7 @@ def test_plan_with_limit_1_second_brand_is_409_with_upgrade_link(env, suite):
 def test_unknown_tier_still_allows_one_brand(env, suite):
     suite(FakeSuite({"tier": "", "brandLimit": 0, "internal": False}))
     drop_brand_b(env)
+    env.request(env.project_a, env.owner)  # a used workspace: nothing to claim
     agent = env.pair_agent(env.project_a)
     customer(env)
     assert create(env, agent, "Second Brand").json() == {"error": "brand_cap_reached", "limit": 1, "used": 1, "next": UPGRADE_URL}
@@ -137,3 +139,67 @@ def test_suite_internal_owner_is_unlimited(env, suite):
     agent = env.pair_agent(env.project_a)
     customer(env)
     assert create(env, agent, "Brand 3").status_code == 201
+
+
+def live_projects(env):
+    from apps.api.models.project import Project
+    with env.Session() as db:
+        return db.query(Project).filter(Project.created_by == env.owner.id, Project.deleted_at.is_(None)).all()
+
+
+def test_empty_auto_workspace_is_claimed_on_a_one_brand_plan(env, suite):
+    suite(FakeSuite({"tier": "agentic", "brandLimit": 1, "internal": False}))
+    drop_brand_b(env)  # Brand A stands in for the workspace from the first Whop sign-in
+    agent = env.pair_agent(env.project_a)
+    customer(env)
+    r = create(env, agent, "Glow Wand GmbH")
+    assert (r.status_code, r.json()) == (201, {"brand_id": str(env.project_a.id), "name": "Glow Wand GmbH", "created": True})
+    [p] = live_projects(env)
+    assert (p.id, p.name, p.autoreview_brand_slug) == (env.project_a.id, "Glow Wand GmbH", "glow-wand")  # portal rule drops the legal form
+    again = env.client.post("/agent/brands", json={"name": "glow wand gmbh", "website": "https://x.test"}, headers=agent.headers)
+    assert (again.status_code, again.json()) == (200, {"brand_id": str(env.project_a.id), "name": "Glow Wand GmbH", "created": False})
+    assert len(live_projects(env)) == 1
+    assert create(env, agent, "Other Brand").json()["error"] == "brand_cap_reached"
+
+
+def test_claim_sets_website_and_suffixes_a_taken_slug(env, suite):
+    from apps.api.models.project import Project
+    suite(FakeSuite({"tier": "agentic", "brandLimit": 1, "internal": False}))
+    drop_brand_b(env)
+    other = env.project(env.user("Other"), "Someone Else")
+    with env.Session() as db:
+        db.get(Project, other.id).autoreview_brand_slug = "glow"
+        db.commit()
+    agent = env.pair_agent(env.project_a)
+    customer(env)
+    assert env.client.post("/agent/brands", json={"name": "Glow", "website": "https://glow.test"}, headers=agent.headers).status_code == 201
+    with env.Session() as db:
+        p = db.get(Project, env.project_a.id)
+        assert (p.autoreview_brand_slug, p.description) == ("glow-2", "https://glow.test")
+
+
+def test_auto_workspace_with_an_asset_is_not_claimed(env, suite):
+    from apps.api.models.asset import Asset, AssetType
+    suite(FakeSuite({"tier": "agentic", "brandLimit": 1, "internal": False}))
+    drop_brand_b(env)
+    with env.Session() as db:
+        db.add(Asset(project_id=env.project_a.id, name="clip", asset_type=AssetType.video, created_by=env.owner.id))
+        db.commit()
+    agent = env.pair_agent(env.project_a)
+    customer(env)
+    r = create(env, agent, "Glow Wand")
+    assert (r.status_code, r.json()["error"]) == (409, "brand_cap_reached")
+    [p] = live_projects(env)
+    assert (p.name, p.autoreview_brand_slug) == ("Brand A", None)
+
+
+def test_auto_workspace_with_a_slug_or_staff_owner_is_not_claimed(env, suite):
+    from apps.api.models.project import Project
+    suite(FakeSuite({"tier": "agentic", "brandLimit": 1, "internal": False}))
+    drop_brand_b(env)
+    with env.Session() as db:
+        db.get(Project, env.project_a.id).autoreview_brand_slug = "brand-a"
+        db.commit()
+    agent = env.pair_agent(env.project_a)
+    customer(env)
+    assert create(env, agent, "Glow Wand").status_code == 409
