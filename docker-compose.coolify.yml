@@ -71,6 +71,8 @@ x-app-env: &app-env
   AUTOMATION_GUEST_EMAILS: ${AUTOMATION_GUEST_EMAILS:-}
   SUITE_URL: ${SUITE_URL:-}
   WHOP_APP_ID: ${WHOP_APP_ID:-}
+  SUITE_SERVICE_KEY: ${SUITE_SERVICE_KEY:-}
+  BRAND_UPGRADE_URL: ${BRAND_UPGRADE_URL:-https://whop.com/aditor-wisdom/}
   REVIEW_BRIDGE_URL: ${REVIEW_BRIDGE_URL:-}
   REVIEW_BRIDGE_SECRET: ${REVIEW_BRIDGE_SECRET:-}
   # Brand Loop: client comments -> AutoReview, plus the sidebar's AutoReview link.

@@ -216,6 +216,11 @@ class Settings(BaseSettings):
     # Whop owner entry is disabled until both are configured. No signing secret is shared.
     suite_url: str = ""
     whop_app_id: str = ""
+    # AutoReview brand limit (spec H2): create_brand asks SUITE_URL /v1/account/:id/plan with this key
+    # (= the Suite's SERVICE_API_KEY). Unset, or the Suite down = no limit (fail-open, logged).
+    suite_service_key: str = ""
+    # Where a customer at the brand limit goes to upgrade to the Team plan (Suite tier `upgrade`).
+    brand_upgrade_url: str = "https://whop.com/aditor-wisdom/"
     # REVIEW_BRIDGE_URL / _SECRET: Auto Review's /api/v1/* contract (review.aditor.ai), called from
     # this server only - the secret never reaches a browser. Unset = requests still work, they are
     # preserved with review unavailable; missing evidence never claims Ready or completion.

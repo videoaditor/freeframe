@@ -18,7 +18,9 @@ from ..models.approval import ApprovalStatus
 from ..models.asset import Asset, AssetVersion
 from ..models.project import Project, ProjectMember, ProjectRole
 from ..models.upload_request import UploadRequest
-from ..services import agent_queue, deliveries, feedback_rounds, review_bridge
+from ..config import settings
+from ..models.user import User
+from ..services import agent_queue, brand_cap, deliveries, feedback_rounds, review_bridge
 from ..services.brand_slug import brand_slug_from_name, free_brand_slug
 from ..services.agents import AgentContext
 
@@ -180,6 +182,23 @@ def create_brand(body: NewBrand, response: Response, agent: AgentContext = Depen
                 p.autoreview_brand_slug = _free_slug(db, p.name)
                 db.commit()
             return {"brand_id": str(p.id), "name": p.name, "created": False}
+    # Plan limit (spec H2). Two creates of different names take turns here, so they cannot both slip under it.
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"brand-cap:{owner_id}"})
+    limit = brand_cap.owner_limit(db.get(User, owner_id))
+    used = len(_owner_brands(db, agent))
+    if limit is not None and used >= limit:
+        auto = _unused_auto_workspace(db, agent)
+        if auto is not None:  # the empty workspace from the first Whop sign-in becomes this brand
+            auto.name = body.name.strip()
+            auto.description = (body.website or "").strip() or auto.description
+            auto.autoreview_brand_slug = _free_slug(db, body.name)
+            _ensure_editor(db, auto.id, agent, owner_id)
+            db.commit()
+            response.status_code = status.HTTP_201_CREATED
+            return {"brand_id": str(auto.id), "name": auto.name, "created": True}
+        db.rollback()  # release the locks before answering
+        return JSONResponse(status_code=409, content={"error": "brand_cap_reached", "limit": limit, "used": used,
+                                                      "next": settings.brand_upgrade_url})
     project = Project(name=body.name.strip(), description=(body.website or "").strip() or None, created_by=owner_id, is_workspace=True,
                       autoreview_brand_slug=_free_slug(db, body.name))
     db.add(project)
@@ -188,6 +207,24 @@ def create_brand(body: NewBrand, response: Response, agent: AgentContext = Depen
     db.commit()
     response.status_code = status.HTTP_201_CREATED
     return {"brand_id": str(project.id), "name": project.name, "created": True}
+
+
+def _unused_auto_workspace(db: Session, agent: AgentContext) -> Optional[Project]:
+    """The workspace whop_auth.ensure_customer_workspace made at the first Whop sign-in, if it is the owner's only
+    brand and was never used: owner is a Whop customer (suite_account_id), no slug, no asset (even a deleted one),
+    no request. There is no stored "auto" flag; for a customer, the only live project is that workspace."""
+    brands = _owner_brands(db, agent)
+    if len(brands) != 1 or brands[0].autoreview_brand_slug:
+        return None
+    ws = brands[0]
+    owner = db.get(User, ws.created_by)
+    if owner is None or not isinstance(owner.suite_account_id, str) or not owner.suite_account_id:
+        return None
+    if db.query(Asset.id).filter(Asset.project_id == ws.id).first() is not None:
+        return None
+    if db.query(UploadRequest.id).filter(UploadRequest.project_id == ws.id).first() is not None:
+        return None
+    return ws
 
 
 def _free_slug(db: Session, name: str) -> str:
